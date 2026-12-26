@@ -1,13 +1,13 @@
 package com.github.discvrseq.walkers;
 
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.commons.io.FileUtils;
-import org.apache.http.HttpResponse;
+import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
+import org.apache.http.util.EntityUtils;
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.IntPoint;
@@ -29,11 +29,9 @@ import org.testng.annotations.Test;
 
 import java.io.*;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.text.DecimalFormat;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
 public class VcfToLuceneIndexerIntegrationTest extends BaseIntegrationTest {
 
@@ -559,45 +557,42 @@ public class VcfToLuceneIndexerIntegrationTest extends BaseIntegrationTest {
 
         String branch;
         try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
-            HttpGet post = new HttpGet(URI.create("https://api.github.com/repos/bimberlab/DiscvrLabKeyModules"));
-            post.setHeader("Accept", "application/vnd.github+json");
-            post.setHeader("X-GitHub-Api-Version", "2022-11-28");
-            post.setHeader("Content-type", "application/json");
+            HttpGet get = new HttpGet(URI.create("https://api.github.com/repos/bimberlab/DiscvrLabKeyModules"));
+            get.setHeader("Accept", "application/vnd.github+json");
+            get.setHeader("X-GitHub-Api-Version", "2022-11-28");
 
-            HttpResponse response = httpClient.execute(post);
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(response.getEntity().getContent()))) {
-                JsonElement json = JsonParser.parseReader(reader);
-                JsonObject obj = json.getAsJsonObject();
-                branch = obj.get("default_branch").getAsString();
-                branch = branch.replaceAll("discvr-", "release") + "-SNAPSHOT";
+            try (CloseableHttpResponse response = httpClient.execute(get)) {
+                int status = response.getStatusLine().getStatusCode();
+                String body = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
+                if (status != 200) {
+                    throw new IOException("GitHub API returned " + status + ": " + body);
+                }
+
+                JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
+                branch = obj.get("default_branch").getAsString().replace("discvr-", "release") + "-SNAPSHOT";
             }
-        }
-        catch (IOException e) {
-            throw e;
         }
 
         Assert.assertNotNull(branch, "Missing branch");
 
-        String labkeyLucene = null;
+        String labkeyLucene;
         try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
-            HttpGet post = new HttpGet(URI.create("https://raw.githubusercontent.com/labkey/server/" + branch + "/gradle.properties"));
-            post.setHeader("Accept", "application/vnd.github+json");
-            post.setHeader("X-GitHub-Api-Version", "2022-11-28");
-            post.setHeader("Content-type", "application/json");
+            String url = "https://raw.githubusercontent.com/labkey/server/" + branch + "/gradle.properties";
+            HttpGet get = new HttpGet(url);
+            try (CloseableHttpResponse response = httpClient.execute(get)) {
+                int status = response.getStatusLine().getStatusCode();
+                String body = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
+                if (status != 200) {
+                    throw new IOException("GitHub API returned " + status + ": " + body);
+                }
 
-            HttpResponse response = httpClient.execute(post);
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(response.getEntity().getContent()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.startsWith("luceneVersion")) {
-                        labkeyLucene = line.split("=")[1];
-                        break;
-                    }
+                Properties props = new Properties();
+                props.load(new StringReader(body));
+                labkeyLucene = props.getProperty("luceneVersion");
+                if (labkeyLucene == null) {
+                    throw new IOException("luceneVersion not found in " + url);
                 }
             }
-        }
-        catch (IOException e) {
-            throw e;
         }
 
         Assert.assertNotNull(labkeyLucene, "Unable to find labkey lucene version");
